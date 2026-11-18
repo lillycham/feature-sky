@@ -10,9 +10,23 @@ const R = 40;            // galaxy radius (world units)
 const DZ = 60;           // distance between layers along the flight axis
 const FLAT = 0.35;       // squash the UMAP's third axis so each layer is a thick disc
 const NL = 6;
-const HUES = [188, 205, 228, 262, 296, 328];
-const layerColor = l => new THREE.Color().setHSL(HUES[l] / 360, 0.85, 0.62);
-const layerCss = (l, a = 1) => `hsla(${HUES[l]}, 85%, 66%, ${a})`;
+// Stellar spectral sequence (O/B blue-ice -> A/F celadon-ivory -> G/K solar gold -> M coral)
+const SPECTRUM = [
+  [214, 78, 72],
+  [195, 68, 75],
+  [160, 45, 73],
+  [45, 76, 75],
+  [28, 82, 69],
+  [10, 74, 67],
+];
+const layerColor = l => {
+  const [h, s, v] = SPECTRUM[l];
+  return new THREE.Color().setHSL(h / 360, s / 100, v / 100);
+};
+const layerCss = (l, a = 1) => {
+  const [h, s, v] = SPECTRUM[l];
+  return `hsla(${h}, ${s}%, ${v}%, ${a})`;
+};
 const layerZ = l => -l * DZ;
 
 const $ = id => document.getElementById(id);
@@ -38,7 +52,7 @@ renderer.setSize(innerWidth, innerHeight);
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x02040a);
+scene.background = new THREE.Color(0x030509);
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 4000);
 const HOME = { pos: new THREE.Vector3(150, 70, 80), target: new THREE.Vector3(0, 0, -2.5 * DZ) };
 camera.position.copy(HOME.pos);
@@ -50,11 +64,11 @@ controls.dampingFactor = 0.06;
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.5, 0.18);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.72, 0.45, 0.22);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
-// ---------- background dust ----------
+// ---------- background dust & axial spine ----------
 {
   const n = 4000, p = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -64,7 +78,20 @@ composer.addPass(new OutputPass());
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(p, 3));
-  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x51607f, size: 1.1, sizeAttenuation: false, transparent: true, opacity: 0.55 })));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x566480, size: 1.0, sizeAttenuation: false, transparent: true, opacity: 0.42 })));
+
+  // Optical axis spine running through the center of all 6 layer planes
+  const z0 = 24, z1 = layerZ(NL - 1) - 24;
+  const spinePts = [new THREE.Vector3(0, 0, z0), new THREE.Vector3(0, 0, z1)];
+  for (let z = 0; z >= layerZ(NL - 1); z -= 15) {
+    const s = (z % DZ === 0) ? 2.2 : 0.8;
+    spinePts.push(new THREE.Vector3(-s, 0, z), new THREE.Vector3(s, 0, z));
+    spinePts.push(new THREE.Vector3(0, -s, z), new THREE.Vector3(0, s, z));
+  }
+  scene.add(new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(spinePts),
+    new THREE.LineBasicMaterial({ color: 0x6c7d9c, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthWrite: false })
+  ));
 }
 
 // ---------- the galaxies: one Points object per layer ----------
@@ -75,7 +102,7 @@ const starVert = /* glsl */`
   void main() {
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    float s = aBase * 1.8 + aGlow * 8.0 + aLabel * 0.8;
+    float s = aBase * 1.75 + aGlow * 8.0 + aLabel * 0.65;
     gl_PointSize = clamp(s * uScale / -mv.z, 1.0, 96.0);
     vGlow = aGlow; vLabel = aLabel; vBase = aBase;
   }`;
@@ -85,12 +112,11 @@ const starFrag = /* glsl */`
   void main() {
     float d = length(gl_PointCoord - 0.5) * 2.0;
     if (d > 1.0) discard;
-    float core = exp(-d * d * 9.0);
-    float halo = exp(-d * d * 2.6) * 0.3;
+    float core = exp(-d * d * 9.5);
+    float halo = exp(-d * d * 2.6) * 0.28;
     float g = clamp(vGlow, 0.0, 1.5);
-    vec3 col = mix(uColor, vec3(1.0, 0.96, 0.88), clamp(g * 0.85, 0.0, 1.0));
-    col = mix(col, vec3(1.0, 0.82, 0.55), vLabel * 0.35 * (1.0 - clamp(g, 0.0, 1.0)));
-    float a = (core + halo) * (uDim * (0.42 + 0.25 * vLabel) * vBase + g * 1.25);
+    vec3 col = mix(uColor, vec3(1.0, 0.98, 0.92), clamp(g * 0.85, 0.0, 1.0));
+    float a = (core + halo) * (uDim * (0.40 + 0.22 * vLabel) * vBase + g * 1.25);
     gl_FragColor = vec4(col, a);
   }`;
 
@@ -120,22 +146,49 @@ const layers = layout.layers.map((L, l) => {
   points.userData.layer = l;
   scene.add(points);
 
-  // faint orbit ring
+  // Outer cartographic dial + inner reference ring + graduated ticks
+  const z = layerZ(l);
+  const ringRadius = R * 1.24;
+  const innerRadius = R * 0.58;
   const ring = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(Array.from({ length: 128 }, (_, k) => {
       const t = k / 128 * Math.PI * 2;
-      return new THREE.Vector3(Math.cos(t) * R * 1.25, Math.sin(t) * R * 1.25, layerZ(l));
+      return new THREE.Vector3(Math.cos(t) * ringRadius, Math.sin(t) * ringRadius, z);
     })),
-    new THREE.LineBasicMaterial({ color: layerColor(l), transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false }));
+    new THREE.LineBasicMaterial({ color: layerColor(l), transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false })
+  );
   scene.add(ring);
+
+  const innerPts = [];
+  for (let k = 0; k < 64; k += 2) {
+    const t0 = k / 64 * Math.PI * 2, t1 = (k + 1) / 64 * Math.PI * 2;
+    innerPts.push(
+      new THREE.Vector3(Math.cos(t0) * innerRadius, Math.sin(t0) * innerRadius, z),
+      new THREE.Vector3(Math.cos(t1) * innerRadius, Math.sin(t1) * innerRadius, z)
+    );
+  }
+  for (let k = 0; k < 24; k++) {
+    const t = k / 24 * Math.PI * 2;
+    const maj = k % 6 === 0, med = k % 2 === 0;
+    const r0 = maj ? ringRadius - 2.6 : (med ? ringRadius - 1.3 : ringRadius - 0.6);
+    const r1 = maj ? ringRadius + 2.6 : (med ? ringRadius + 1.3 : ringRadius + 0.6);
+    innerPts.push(
+      new THREE.Vector3(Math.cos(t) * r0, Math.sin(t) * r0, z),
+      new THREE.Vector3(Math.cos(t) * r1, Math.sin(t) * r1, z)
+    );
+  }
+  scene.add(new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(innerPts),
+    new THREE.LineBasicMaterial({ color: layerColor(l), transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false })
+  ));
 
   const tag = document.createElement('div');
   tag.className = 'layer-tag';
   tag.style.color = layerCss(l);
-  tag.textContent = `L${l}`;
+  tag.innerHTML = `<span class="lt-sub num"></span><span>L${l}</span>`;
   $('tags').append(tag);
 
-  return { l, M, points, pos, glow, glowAttr, target: new Float32Array(M), peak: L.peak, labels: L.labels, rate: L.rate, tag, mat };
+  return { l, M, points, pos, glow, glowAttr, target: new Float32Array(M), peak: L.peak, labels: L.labels, rate: L.rate, tag, tagSub: tag.firstElementChild, mat };
 });
 
 const starPos = (l, i, out = new THREE.Vector3()) => out.fromArray(layers[l].pos, i * 3);
@@ -154,18 +207,18 @@ const pathFrag = /* glsl */`
     float pulse = exp(-pow(vU - ph, 2.0) * 500.0) * uPulse;
     gl_FragColor = vec4(mix(vColor, vec3(1.0), pulse), uOpacity * (0.55 + pulse * 3.0));
   }`;
-function makePath(opacity, pulse) {
+function makePath(opacity, pulse, nPts = PATH_N) {
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PATH_N * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  const u = new Float32Array(PATH_N), c = new Float32Array(PATH_N * 3);
-  for (let k = 0; k < PATH_N; k++) {
-    u[k] = k / (PATH_N - 1);
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nPts * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const u = new Float32Array(nPts), c = new Float32Array(nPts * 3);
+  for (let k = 0; k < nPts; k++) {
+    u[k] = k / (nPts - 1);
     const l = Math.min(NL - 1, Math.max(0, u[k] * (NL + 1) - 1));
     const col = layerColor(Math.floor(l)).lerp(layerColor(Math.min(NL - 1, Math.ceil(l))), l % 1);
     c.set([col.r, col.g, col.b], k * 3);
   }
   g.setAttribute('aU', new THREE.BufferAttribute(u, 1));
-  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3).setUsage(THREE.DynamicDrawUsage));
   const m = new THREE.ShaderMaterial({
     vertexShader: pathVert, fragmentShader: pathFrag,
     uniforms: { uTime: { value: 0 }, uOpacity: { value: opacity }, uPulse: { value: pulse } },
@@ -180,6 +233,11 @@ const path = makePath(0.9, 1);
 const TRAILS = 8;
 const trails = Array.from({ length: TRAILS }, () => { const t = makePath(0, 0); t.userData.age = TRAILS; return t; });
 let trailHead = 0;
+
+// Dedicated high-resolution glowing fiber tract for the selected feature's cross-layer chain
+const SEL_CHAIN_N = 120;
+const selChainLine = makePath(0.95, 0.85, SEL_CHAIN_N);
+selChainLine.visible = false;
 
 // smoothed node per layer (where the token "is" in each galaxy) and its target
 const nodes = Array.from({ length: NL }, (_, l) => new THREE.Vector3(0, 0, layerZ(l)));
@@ -197,30 +255,51 @@ function rebuildCurve() {
   path.geometry.attributes.position.needsUpdate = true;
 }
 
-// node glints
+// node glints + geometric target rings in each layer plane
 const nodeSprites = nodes.map((_, l) => {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glintTexture(), color: layerColor(l).lerp(new THREE.Color(1, 1, 1), 0.5), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-  s.scale.setScalar(5);
+  s.scale.setScalar(4.8);
   scene.add(s);
   return s;
 });
+const nodeRings = nodes.map((_, l) => {
+  const ringGeo = new THREE.BufferGeometry().setFromPoints(Array.from({ length: 32 }, (__, k) => {
+    const t = k / 32 * Math.PI * 2;
+    return new THREE.Vector3(Math.cos(t), Math.sin(t), 0);
+  }));
+  const r = new THREE.LineLoop(ringGeo, new THREE.LineBasicMaterial({ color: layerColor(l), transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }));
+  r.scale.setScalar(2.2);
+  scene.add(r);
+  return r;
+});
 
-// filaments from each node to that layer's brightest stars
+// ---------- Curved dendritic filaments from each node to that layer's brightest stars ----------
 const FIL_PER_LAYER = 6;
+const FIL_SEGS = 10;
 const filGeo = new THREE.BufferGeometry();
-filGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NL * FIL_PER_LAYER * 6), 3).setUsage(THREE.DynamicDrawUsage));
-filGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NL * FIL_PER_LAYER * 6), 3).setUsage(THREE.DynamicDrawUsage));
-const filaments = new THREE.LineSegments(filGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+filGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NL * FIL_PER_LAYER * FIL_SEGS * 6), 3).setUsage(THREE.DynamicDrawUsage));
+filGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NL * FIL_PER_LAYER * FIL_SEGS * 6), 3).setUsage(THREE.DynamicDrawUsage));
+const filaments = new THREE.LineSegments(filGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false }));
 filaments.frustumCulled = false;
 scene.add(filaments);
 let filList = [];   // [layer, feature, strength]
 
-// ---------- threads: a feature and its match in the next layer ----------
-// Rows are [i in L, j in L+1, decoder cosine, co-firing (Jaccard)]. Threads with a
-// near-dead end are dropped: those directions barely moved from the shared init, so
-// they match by cosine but never fire together.
+// Cubic Bezier evaluation helper for organic tractography S-curves
+function evalCubic(p0, p1, p2, p3, t, out) {
+  const u = 1 - t, uu = u * u, tt = t * t;
+  const b0 = uu * u, b1 = 3 * uu * t, b2 = 3 * u * tt, b3 = tt * t;
+  out.set(
+    b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+    b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y,
+    b0 * p0.z + b1 * p1.z + b2 * p2.z + b3 * p3.z
+  );
+  return out;
+}
+
+// ---------- Static decoder-cosine fiber tracts ----------
 const MIN_RATE = 1e-4;
-const links = [];                        // {l, i, j, cos, co}
+const T_SEGS = 5;   // subdivisions per cross-layer fiber arc
+const links = [];   // {l, i, j, cos, co, n}
 const nextOf = Array.from({ length: NL }, () => new Map());
 const prevOf = Array.from({ length: NL }, () => new Map());
 threadRows.forEach((rows, l) => rows.forEach(([i, j, cos, co]) => {
@@ -233,33 +312,51 @@ threadRows.forEach((rows, l) => rows.forEach(([i, j, cos, co]) => {
 
 const threadGeo = new THREE.BufferGeometry();
 {
-  const p = new Float32Array(links.length * 6), c = new Float32Array(links.length * 6), co = new Float32Array(links.length * 2);
+  const vCount = links.length * T_SEGS * 2;
+  const p = new Float32Array(vCount * 3), c = new Float32Array(vCount * 3), co = new Float32Array(vCount);
   const a = new THREE.Vector3(), b = new THREE.Vector3();
+  const c1 = new THREE.Vector3(), c2 = new THREE.Vector3();
+  const q0 = new THREE.Vector3(), q1 = new THREE.Vector3();
+  const col0 = new THREE.Color(), col1 = new THREE.Color();
+
   links.forEach((k, n) => {
-    starPos(k.l, k.i, a).toArray(p, n * 6);
-    starPos(k.l + 1, k.j, b).toArray(p, n * 6 + 3);
+    starPos(k.l, k.i, a);
+    starPos(k.l + 1, k.j, b);
+    c1.set(a.x * 0.82, a.y * 0.82, a.z - DZ * 0.42);
+    c2.set(b.x * 0.82, b.y * 0.82, b.z + DZ * 0.42);
     const ca = layerColor(k.l), cb = layerColor(k.l + 1);
-    c.set([ca.r, ca.g, ca.b, cb.r, cb.g, cb.b], n * 6);
-    co[n * 2] = co[n * 2 + 1] = k.co;
+    const baseIdx = n * T_SEGS * 2;
+
+    for (let s = 0; s < T_SEGS; s++) {
+      const t0 = s / T_SEGS, t1 = (s + 1) / T_SEGS;
+      evalCubic(a, c1, c2, b, t0, q0);
+      evalCubic(a, c1, c2, b, t1, q1);
+      const vi = baseIdx + s * 2;
+      q0.toArray(p, vi * 3);
+      q1.toArray(p, (vi + 1) * 3);
+      col0.copy(ca).lerp(cb, t0);
+      col1.copy(ca).lerp(cb, t1);
+      c.set([col0.r, col0.g, col0.b, col1.r, col1.g, col1.b], vi * 3);
+      co[vi] = co[vi + 1] = k.co;
+    }
   });
   threadGeo.setAttribute('position', new THREE.BufferAttribute(p, 3));
   threadGeo.setAttribute('color', new THREE.BufferAttribute(c, 3));
   threadGeo.setAttribute('aCo', new THREE.BufferAttribute(co, 1));
-  threadGeo.setAttribute('aGlow', new THREE.BufferAttribute(new Float32Array(links.length * 2), 1).setUsage(THREE.DynamicDrawUsage));
-  threadGeo.setAttribute('aSel', new THREE.BufferAttribute(new Float32Array(links.length * 2), 1).setUsage(THREE.DynamicDrawUsage));
+  threadGeo.setAttribute('aGlow', new THREE.BufferAttribute(new Float32Array(vCount), 1).setUsage(THREE.DynamicDrawUsage));
 }
 const threadMat = new THREE.ShaderMaterial({
   vertexShader: /* glsl */`
-    attribute vec3 color; attribute float aCo; attribute float aGlow; attribute float aSel;
-    varying vec3 vColor; varying float vCo; varying float vGlow; varying float vSel;
-    void main() { vColor = color; vCo = aCo; vGlow = aGlow; vSel = aSel;
+    attribute vec3 color; attribute float aCo; attribute float aGlow;
+    varying vec3 vColor; varying float vCo; varying float vGlow;
+    void main() { vColor = color; vCo = aCo; vGlow = aGlow;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */`
     uniform float uAll;
-    varying vec3 vColor; varying float vCo; varying float vGlow; varying float vSel;
+    varying vec3 vColor; varying float vCo; varying float vGlow;
     void main() {
-      float a = uAll * 0.07 * vCo * vCo + vGlow * 0.85 + vSel * 0.9;
-      gl_FragColor = vec4(mix(vColor, vec3(1.0), vSel * 0.35 + vGlow * 0.3), a);
+      float a = uAll * 0.065 * vCo * vCo + vGlow * 0.82;
+      gl_FragColor = vec4(mix(vColor, vec3(1.0), vGlow * 0.3), a);
     }`,
   uniforms: { uAll: { value: 0 } },
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -267,6 +364,20 @@ const threadMat = new THREE.ShaderMaterial({
 const threadLines = new THREE.LineSegments(threadGeo, threadMat);
 threadLines.frustumCulled = false;
 scene.add(threadLines);
+
+// ---------- Dynamic block-mediated Jacobian causal tracts ----------
+const MAX_JAC_EDGES = (NL - 1) * 16;
+const JAC_SEGS = 8;
+const jacGeo = new THREE.BufferGeometry();
+jacGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_JAC_EDGES * JAC_SEGS * 6), 3).setUsage(THREE.DynamicDrawUsage));
+jacGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MAX_JAC_EDGES * JAC_SEGS * 6), 3).setUsage(THREE.DynamicDrawUsage));
+const jacLines = new THREE.LineSegments(
+  jacGeo,
+  new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+jacLines.frustumCulled = false;
+jacLines.visible = false;
+scene.add(jacLines);
 
 /** The whole thread through feature i of layer l: [{l, i, link to previous}] from first to last layer. */
 function chain(l, i) {
@@ -280,16 +391,86 @@ function chain(l, i) {
 
 function setThreadMode(m) {
   S.threads = m;
-  for (const id of ['off', 'active', 'all']) $(`threads-${id}`).classList.toggle('on', id === m);
-  threadLines.visible = m !== 'off';
+  for (const id of ['off', 'active', 'jacobian', 'all']) $(`threads-${id}`).classList.toggle('on', id === m);
+  threadLines.visible = m === 'active' || m === 'all';
+  jacLines.visible = m === 'jacobian';
   threadMat.uniforms.uAll.value = m === 'all' ? 1 : 0;
+  if (m === 'jacobian') rebuildJacTracts(trace().tokens[S.tok]);
+}
+
+function rebuildJacTracts(tk) {
+  const posArr = jacGeo.attributes.position.array;
+  const colArr = jacGeo.attributes.color.array;
+  posArr.fill(0);
+  colArr.fill(0);
+  if (!tk.jac) {
+    jacGeo.attributes.position.needsUpdate = true;
+    jacGeo.attributes.color.needsUpdate = true;
+    return;
+  }
+  const a = new THREE.Vector3(), b = new THREE.Vector3();
+  const c1 = new THREE.Vector3(), c2 = new THREE.Vector3();
+  const q0 = new THREE.Vector3(), q1 = new THREE.Vector3();
+  const col0 = new THREE.Color(), col1 = new THREE.Color();
+  const negCol = new THREE.Color(0xe05263);
+  let edgeIdx = 0;
+
+  tk.jac.forEach((edges, l) => {
+    const ca = layerColor(l), cb = layerColor(l + 1);
+    edges.forEach(([i, j, raw]) => {
+      if (edgeIdx >= MAX_JAC_EDGES) return;
+      starPos(l, i, a);
+      starPos(l + 1, j, b);
+      c1.set(a.x * 0.78, a.y * 0.78, a.z - DZ * 0.44);
+      c2.set(b.x * 0.78, b.y * 0.78, b.z + DZ * 0.44);
+
+      const peakNext = layers[l + 1].peak[j] || 1;
+      const isIncident = S.sel && ((S.sel.l === l && S.sel.i === i) || (S.sel.l === l + 1 && S.sel.i === j));
+      const strength = Math.min(1.15, Math.abs(raw) / (peakNext * 0.35)) * (isIncident ? 1.45 : 0.85);
+      const baseIdx = edgeIdx * JAC_SEGS * 6;
+
+      for (let s = 0; s < JAC_SEGS; s++) {
+        const t0 = s / JAC_SEGS, t1 = (s + 1) / JAC_SEGS;
+        evalCubic(a, c1, c2, b, t0, q0);
+        evalCubic(a, c1, c2, b, t1, q1);
+        const vi = baseIdx + s * 6;
+        q0.toArray(posArr, vi);
+        q1.toArray(posArr, vi + 3);
+        if (raw >= 0) {
+          col0.copy(ca).lerp(cb, t0).multiplyScalar(strength);
+          col1.copy(ca).lerp(cb, t1).multiplyScalar(strength);
+        } else {
+          col0.copy(ca).lerp(negCol, 0.7).multiplyScalar(strength * 0.85);
+          col1.copy(cb).lerp(negCol, 0.7).multiplyScalar(strength * 0.85);
+        }
+        colArr.set([col0.r, col0.g, col0.b, col1.r, col1.g, col1.b], vi);
+      }
+      edgeIdx++;
+    });
+  });
+  jacGeo.attributes.position.needsUpdate = true;
+  jacGeo.attributes.color.needsUpdate = true;
 }
 
 function markChain(sel) {
-  const a = threadGeo.attributes.aSel.array;
-  a.fill(0);
-  if (sel) for (const s of chain(sel.l, sel.i)) if (s.link) a[s.link.n * 2] = a[s.link.n * 2 + 1] = 1;
-  threadGeo.attributes.aSel.needsUpdate = true;
+  if (!sel) { selChainLine.visible = false; return; }
+  const ch = chain(sel.l, sel.i);
+  if (ch.length < 2) { selChainLine.visible = false; return; }
+  selChainLine.visible = true;
+  const pts = ch.map(s => starPos(s.l, s.i));
+  const crv = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+  const posArr = selChainLine.geometry.attributes.position.array;
+  const colArr = selChainLine.geometry.attributes.color.array;
+  const l0 = ch[0].l, l1 = ch[ch.length - 1].l;
+  crv.getPoints(SEL_CHAIN_N - 1).forEach((p, k) => {
+    p.toArray(posArr, k * 3);
+    const u = k / (SEL_CHAIN_N - 1);
+    const l = l0 + u * (l1 - l0);
+    const col = layerColor(Math.floor(l)).lerp(layerColor(Math.min(NL - 1, Math.ceil(l))), l % 1).lerp(new THREE.Color(1, 1, 1), 0.25);
+    colArr.set([col.r, col.g, col.b], k * 3);
+  });
+  selChainLine.geometry.attributes.position.needsUpdate = true;
+  selChainLine.geometry.attributes.color.needsUpdate = true;
 }
 
 function glintTexture() {
@@ -303,8 +484,15 @@ function glintTexture() {
 function ringTexture() {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d');
-  g.strokeStyle = 'white'; g.lineWidth = 5;
-  g.beginPath(); g.arc(64, 64, 52, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = 'white'; g.lineWidth = 3.5;
+  g.beginPath(); g.arc(64, 64, 46, 0, Math.PI * 2); g.stroke();
+  for (let k = 0; k < 4; k++) {
+    const a = k * Math.PI / 2;
+    g.beginPath();
+    g.moveTo(64 + Math.cos(a) * 34, 64 + Math.sin(a) * 34);
+    g.lineTo(64 + Math.cos(a) * 58, 64 + Math.sin(a) * 58);
+    g.stroke();
+  }
   return new THREE.CanvasTexture(c);
 }
 const marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: ringTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
@@ -312,7 +500,7 @@ marker.visible = false;
 scene.add(marker);
 
 // ---------- playback state ----------
-const S = { prompt: 0, tok: 0, playing: true, speed: 1, fly: false, sel: null, hover: null, clock: 0, hold: 0, threads: 'active' };
+const S = { prompt: 0, tok: 0, playing: true, speed: 1, fly: false, sel: null, hover: null, clock: 0, hold: 0, threads: 'active', lensTok: null };
 const trace = () => traces[S.prompt];
 
 function norm(l, i, v) { return Math.min(1.5, v / (layers[l].peak[i] || v || 1)); }
@@ -320,6 +508,12 @@ function actOf(tk, l, i) {
   const [idx, val] = tk.acts[l];
   const j = idx.indexOf(i);
   return j < 0 ? 0 : val[j];
+}
+function jLogitsOf(tk, l, i) {
+  const [idx, , jLog] = tk.acts[l];
+  if (!jLog) return null;
+  const j = idx.indexOf(i);
+  return j < 0 ? null : jLog[j];
 }
 
 function setToken(t, pushTrail = true) {
@@ -333,26 +527,36 @@ function setToken(t, pushTrail = true) {
     trailHead = (trailHead + 1) % TRAILS;
   }
   S.tok = t;
+  $('tok-pos').textContent = `${String(t + 1).padStart(2, '0')} / ${tr.tokens.length}`;
   const tk = tr.tokens[t];
   filList = [];
   for (let l = 0; l < NL; l++) {
-    const L = layers[l], [idx, val] = tk.acts[l];
+    const L = layers[l], [idx, val, jLog] = tk.acts[l];
     L.target.fill(0);
-    const c = new THREE.Vector3(); let w = 0;
+    const c = new THREE.Vector3(); let w = 0, sumNorm = 0;
     const ranked = [];
     for (let j = 0; j < idx.length; j++) {
-      const a = norm(l, idx[j], val[j]);
+      const aNorm = norm(l, idx[j], val[j]);
+      // When a next-token Jacobian lens is active, glow reflects positive Jacobian push toward that token
+      const a = (S.lensTok !== null && jLog)
+        ? Math.min(1.5, Math.max(0, jLog[j][S.lensTok]) * 0.85)
+        : aNorm;
       L.target[idx[j]] = a;
-      const ww = a * a;
+      sumNorm += aNorm;
+      const ww = aNorm * aNorm;
       c.add(starPos(l, idx[j]).multiplyScalar(ww)); w += ww;
-      ranked.push([idx[j], a]);
+      if (a > 0.02) ranked.push([idx[j], a]);
     }
     if (w > 0) nodeTargets[l].copy(c.divideScalar(w));
+    L.tagSub.textContent = `Σ${sumNorm.toFixed(1)}`;
+    nodeRings[l].scale.setScalar(1.6 + Math.min(2.2, sumNorm * 0.12));
     ranked.sort((x, y) => y[1] - x[1]);
     ranked.slice(0, FIL_PER_LAYER).forEach(([i, a]) => filList.push([l, i, a]));
   }
+  if (S.threads === 'jacobian') rebuildJacTracts(tk);
   renderTranscript();
   renderNow(tk);
+  updateSelCalloutText();
   if (S.sel) renderCard();
 }
 
@@ -370,7 +574,7 @@ function renderTranscript() {
     s.classList.toggle('cur', t === S.tok);
     if (S.sel) {
       const a = norm(S.sel.l, S.sel.i, actOf(tr.tokens[t], S.sel.l, S.sel.i));
-      s.style.background = a > 0 ? layerCss(S.sel.l, Math.min(0.75, 0.15 + a * 0.5)) : '';
+      s.style.background = a > 0 ? layerCss(S.sel.l, Math.min(0.65, 0.14 + a * 0.45)) : '';
       s.style.color = a > 0 ? '#fff' : '';
     } else { s.style.background = ''; s.style.color = ''; }
   }
@@ -383,19 +587,119 @@ function featName(l, i) {
 }
 
 function renderNow(tk) {
-  $('next').innerHTML = tk.next.map(([s, p]) =>
-    `<div class="next"><span class="tok">${show(JSON.stringify(s).slice(1, -1))}</span><span class="p">${(p * 100).toFixed(1)}%</span></div>
-     <div class="bar" style="width:${p * 100}%;background:var(--accent);opacity:.6"></div>`).join('');
+  const lensTokStr = S.lensTok !== null && tk.next[S.lensTok] ? show(JSON.stringify(tk.next[S.lensTok][0]).slice(1, -1)) : null;
+  $('lens-status').innerHTML = S.lensTok !== null
+    ? `<span class="lens-badge" title="Clear Jacobian logit lens">J-LENS [×]</span>`
+    : `click for J-lens`;
+  $('now-title').innerHTML = lensTokStr
+    ? `J-lens → <span style="color:var(--accent)">"${lensTokStr}"</span>`
+    : `Active features`;
+  $('now-unit').textContent = S.lensTok !== null ? 'Δ logit' : 'norm';
+
+  $('next').innerHTML = tk.next.map(([s, p], r) => {
+    const pct = (p * 100).toFixed(1);
+    const on = S.lensTok === r ? ' lens-on' : '';
+    return `<div class="next-row${on}" data-r="${r}" title="Toggle Jacobian attribution lens for this token">
+      <div class="next-fill" style="width:${pct}%"></div>
+      <span class="tok">${show(JSON.stringify(s).slice(1, -1))}</span>
+      <span class="p num">${pct}%</span>
+    </div>`;
+  }).join('');
+
   let html = '';
   for (let l = NL - 1; l >= 0; l--) {
-    const [idx, val] = tk.acts[l];
-    const top = idx.map((i, j) => [i, norm(l, i, val[j])]).sort((a, b) => b[1] - a[1]).slice(0, 3);
-    html += `<div class="layer-group">` + top.map(([i, a]) =>
-      `<div class="row" data-l="${l}" data-i="${i}"><span class="lid" style="color:${layerCss(l)}">L${l}</span>
-        <div><div class="name"><span class="fid">#${i}</span>${featName(l, i)}</div>
-        <div class="bar" style="width:${Math.min(100, a * 70)}%;background:${layerCss(l)}"></div></div></div>`).join('') + `</div>`;
+    const [idx, val, jLog] = tk.acts[l];
+    let top;
+    if (S.lensTok !== null && jLog) {
+      top = idx.map((i, j) => [i, jLog[j][S.lensTok], true])
+        .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+        .slice(0, 3);
+    } else {
+      top = idx.map((i, j) => [i, norm(l, i, val[j]), false])
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3);
+    }
+    html += `<div class="layer-group">
+      <div class="layer-gutter" style="color:${layerCss(l)}">L${l}</div>
+      <div class="layer-rows">` + top.map(([i, v, isJ]) => {
+        const isSel = S.sel && S.sel.l === l && S.sel.i === i;
+        const label = featName(l, i) || `<span style="color:var(--muted)">—</span>`;
+        let valHtml;
+        if (isJ) {
+          const sign = v > 0 ? '+' : '';
+          const col = v > 0.02 ? 'var(--pos)' : (v < -0.02 ? 'var(--neg)' : 'var(--muted)');
+          valHtml = `<span class="val num" style="color:${col}">${sign}${v.toFixed(2)}</span>`;
+        } else {
+          valHtml = `<span class="val num" style="color:${layerCss(l, Math.min(1, 0.5 + v * 0.5))}">${v.toFixed(2)}</span>`;
+        }
+        return `<div class="row${isSel ? ' selected' : ''}" data-l="${l}" data-i="${i}">
+          <span class="fid num">#${i}</span>
+          <span class="name">${label}</span>
+          ${valHtml}
+        </div>`;
+      }).join('') + `</div></div>`;
   }
   $('now').innerHTML = html;
+}
+
+function updateSelCalloutText() {
+  const el = $('sel-callout');
+  if (!S.sel) { el.style.display = 'none'; return; }
+  const { l, i } = S.sel, L = layers[l];
+  const tk = trace().tokens[S.tok];
+  const now = actOf(tk, l, i);
+  const jLog = jLogitsOf(tk, l, i);
+  const topPush = jLog ? ` · ΔL ${jLog[0] >= 0 ? '+' : ''}${jLog[0].toFixed(2)}` : '';
+  el.style.color = layerCss(l);
+  $('sel-box').innerHTML = `
+    <div class="callout-head"><span>L${l} · #${i}</span><span class="num" style="color:var(--text-dim)">${now > 0 ? `ACT ${now.toFixed(2)}${topPush}` : 'IDLE'}</span></div>
+    ${L.labels[i] ? `<div class="callout-lab">${esc(L.labels[i])}</div>` : ''}
+    <div class="callout-meta num">PK ${L.peak[i].toFixed(2)} · RATE ${(L.rate[i] * 100).toFixed(2)}%</div>`;
+}
+
+function jacobianCardSections(tk, l, i) {
+  let out = '';
+  // 1. Per-feature suffix Jacobian logit push on the top-5 next tokens
+  const jLog = jLogitsOf(tk, l, i);
+  if (jLog) {
+    const maxAbs = Math.max(0.4, ...jLog.map(Math.abs));
+    out += `<h2 class="sec-label"><span>Jacobian logit push (now)</span><span>Δ logit</span></h2>
+      <div class="j-logit-grid num">` +
+      tk.next.map(([s, ], r) => {
+        const v = jLog[r];
+        const w = Math.min(50, Math.abs(v) / maxAbs * 50).toFixed(1);
+        const left = v >= 0 ? '50%' : `${(50 - w).toFixed(1)}%`;
+        const col = v >= 0 ? 'var(--pos)' : 'var(--neg)';
+        const sign = v > 0 ? '+' : '';
+        return `<div class="j-logit-row">
+          <span class="tok">"${show(JSON.stringify(s).slice(1, -1))}"</span>
+          <div class="j-bar-track"><div class="j-bar-zero"></div><div class="j-bar-fill" style="left:${left};width:${w}%;background:${col}"></div></div>
+          <span class="j-logit-val" style="color:${Math.abs(v) > 0.02 ? col : 'var(--muted)'}">${sign}${v.toFixed(2)}</span>
+        </div>`;
+      }).join('') + `</div>`;
+  }
+
+  // 2. Block-mediated Jacobian causal edges connected to (l, i) on the current token
+  if (tk.jac) {
+    const incoming = l > 0 ? tk.jac[l - 1].filter(([, j]) => j === i).map(([u, , raw]) => ({ dir: '←', l: l - 1, i: u, raw })) : [];
+    const outgoing = l < NL - 1 ? tk.jac[l].filter(([u]) => u === i).map(([, v, raw]) => ({ dir: '→', l: l + 1, i: v, raw })) : [];
+    const edges = [...incoming, ...outgoing];
+    if (edges.length) {
+      out += `<h2 class="sec-label"><span>Block Jacobian circuit (now)</span><span>Δ act</span></h2>
+        <table class="thread num">
+          <tr><th>Edge</th><th>Feature</th><th>Δ act</th></tr>` +
+        edges.map(e => {
+          const sign = e.raw > 0 ? '+' : '';
+          const col = e.raw >= 0 ? 'var(--pos)' : 'var(--neg)';
+          return `<tr data-l="${e.l}" data-i="${e.i}">
+            <td style="color:${layerCss(e.l)}">${e.dir} L${e.l} #${e.i}</td>
+            <td class="j-label">${featName(e.l, e.i) || '—'}</td>
+            <td style="color:${col}">${sign}${e.raw.toFixed(2)}</td>
+          </tr>`;
+        }).join('') + `</table>`;
+    }
+  }
+  return out;
 }
 
 async function renderCard() {
@@ -403,33 +707,36 @@ async function renderCard() {
   if (!S.sel) { card.classList.remove('show'); return; }
   const { l, i } = S.sel, L = layers[l];
   card.classList.add('show');
-  const now = actOf(trace().tokens[S.tok], l, i);
-  const head = `<h3 style="color:${layerCss(l)}">${L.labels[i] ? esc(L.labels[i]) : `L${l} #${i}`}</h3>
-    <dl class="num">
-      ${L.labels[i] ? `<dt>Feature</dt><dd>L${l} #${i}</dd>` : ''}
-      <dt>Firing rate</dt><dd>${(L.rate[i] * 100).toFixed(3)}% of tokens</dd>
-      <dt>Peak activation</dt><dd>${L.peak[i].toFixed(2)}</dd>
-      <dt>Current activation</dt><dd>${now.toFixed(2)}</dd>
-    </dl>${threadTable(l, i)}<h2>Top contexts</h2>`;
-  $('card-body').innerHTML = head + `<div class="ex">Loading…</div>`;
+  $('card-coord').style.color = layerCss(l);
+  $('card-coord').textContent = `Layer ${l} · Feature #${i}`;
+  $('card-title').textContent = L.labels[i] || `Unlabeled #${i}`;
+
+  const tk = trace().tokens[S.tok];
+  const now = actOf(tk, l, i);
+  const head = `<dl class="stat-strip num">
+      <div class="stat-cell"><dt>Firing rate</dt><dd>${(L.rate[i] * 100).toFixed(3)}%</dd></div>
+      <div class="stat-cell"><dt>Peak act</dt><dd>${L.peak[i].toFixed(2)}</dd></div>
+      <div class="stat-cell"><dt>Current</dt><dd>${now.toFixed(2)}</dd></div>
+    </dl>${jacobianCardSections(tk, l, i)}${threadTable(l, i)}<h2 class="sec-label"><span>Top contexts</span><span>act</span></h2>`;
+  $('card-body').innerHTML = head + `<div class="ex"><span class="act">…</span><span>Loading…</span></div>`;
   const ex = (await examples(l))[i];
   if (S.sel?.l !== l || S.sel?.i !== i) return;
-  $('card-body').innerHTML = head + (ex.length ? ex.map(([a, left, tok, right]) =>
-    `<div class="ex"><span class="act num">${a.toFixed(2)}</span>…${show(left)}<mark style="color:${layerCss(l)}">${show(tok)}</mark>${show(right)}…</div>`).join('')
-    : `<div class="ex">Never fired in 500k tokens.</div>`);
+  $('card-body').innerHTML = head + `<div class="ex-list">` + (ex.length ? ex.map(([a, left, tok, right]) =>
+    `<div class="ex"><span class="act num">${a.toFixed(2)}</span><span>…${show(left)}<mark style="color:${layerCss(l)}">${show(tok)}</mark>${show(right)}…</span></div>`).join('')
+    : `<div class="ex"><span class="act">—</span><span>Never fired in 500k tokens.</span></div>`) + `</div>`;
 }
 
 function threadTable(l, i) {
   const c = chain(l, i);
   if (c.length < 2) return '';
   const tk = trace().tokens[S.tok];
-  return `<h2>Matches in other layers</h2><table class="thread num">
-    <tr><th>Feature</th><th title="Decoder cosine with the previous layer's match">Cosine</th><th title="Of tokens where either fires, the share where both do (8k held-out tokens)">Co-firing</th><th>Now</th></tr>` +
+  return `<h2 class="sec-label"><span>Static cosine tract</span></h2><table class="thread num">
+    <tr><th>Coord</th><th title="Decoder cosine with the previous layer's match">Cos</th><th title="Of tokens where either fires, the share where both do (8k held-out tokens)">Co-fire</th><th>Now</th></tr>` +
     c.map(s => `<tr data-l="${s.l}" data-i="${s.i}" class="${s.l === l ? 'self' : ''}">
       <td style="color:${layerCss(s.l)}">L${s.l} #${s.i}</td>
-      <td>${s.link ? s.link.cos.toFixed(2) : ''}</td>
-      <td>${s.link ? Math.round(s.link.co * 100) + '%' : ''}</td>
-      <td>${actOf(tk, s.l, s.i) ? actOf(tk, s.l, s.i).toFixed(2) : ''}</td></tr>`).join('') + `</table>`;
+      <td>${s.link ? s.link.cos.toFixed(2) : '—'}</td>
+      <td>${s.link ? Math.round(s.link.co * 100) + '%' : '—'}</td>
+      <td>${actOf(tk, s.l, s.i) ? actOf(tk, s.l, s.i).toFixed(2) : '·'}</td></tr>`).join('') + `</table>`;
 }
 
 function select(sel) {
@@ -438,10 +745,22 @@ function select(sel) {
   marker.visible = !!sel;
   if (sel) {
     starPos(sel.l, sel.i, marker.position);
-    marker.material.color = layerColor(sel.l).lerp(new THREE.Color(1, 1, 1), 0.3);
+    marker.material.color = layerColor(sel.l).lerp(new THREE.Color(1, 1, 1), 0.35);
   }
+  if (S.threads === 'jacobian') rebuildJacTracts(trace().tokens[S.tok]);
+  updateSelCalloutText();
   renderTranscript();
+  renderNow(trace().tokens[S.tok]);
   renderCard();
+}
+
+function resetCamera() {
+  setFly(false);
+  S.anim = {
+    u: 0,
+    p0: camera.position.clone(), p1: HOME.pos.clone(),
+    t0: controls.target.clone(), t1: HOME.target.clone(),
+  };
 }
 
 // prompt picker
@@ -450,12 +769,26 @@ $('prompt').onchange = e => { S.prompt = +e.target.value; S.tok = 0; setToken(0,
 $('play').onclick = () => setPlaying(!S.playing);
 $('prev').onclick = () => { setPlaying(false); setToken(S.tok - 1); };
 $('nextbtn').onclick = () => { setPlaying(false); setToken(S.tok + 1); };
-$('speed').oninput = e => { S.speed = +e.target.value; $('speed-out').textContent = `${S.speed}×`; };
+$('speed').oninput = e => { S.speed = +e.target.value; $('speed-out').textContent = `${S.speed.toFixed(2).replace(/\.00$/, '.0').replace(/0$/, '')}×`; };
 $('clear').onclick = () => select(null);
-for (const m of ['off', 'active', 'all']) $(`threads-${m}`).onclick = () => setThreadMode(m);
+$('reset-cam').onclick = resetCamera;
+for (const m of ['off', 'active', 'jacobian', 'all']) $(`threads-${m}`).onclick = () => setThreadMode(m);
 $('card-body').onclick = e => { const r = e.target.closest('tr[data-l]'); if (r) select({ l: +r.dataset.l, i: +r.dataset.i }); };
 $('transcript').onclick = e => { const t = e.target.dataset?.t; if (t != null) { setPlaying(false); setToken(+t); } };
 $('now').onclick = e => { const r = e.target.closest('.row'); if (r) select({ l: +r.dataset.l, i: +r.dataset.i }); };
+$('next').onclick = e => {
+  const r = e.target.closest('.next-row');
+  if (!r) return;
+  const idx = +r.dataset.r;
+  S.lensTok = S.lensTok === idx ? null : idx;
+  setToken(S.tok, false);
+};
+$('lens-status').onclick = () => {
+  if (S.lensTok !== null) {
+    S.lensTok = null;
+    setToken(S.tok, false);
+  }
+};
 $('mode-orbit').onclick = () => setFly(false);
 $('mode-fly').onclick = () => setFly(true);
 function setPlaying(p) {
@@ -479,13 +812,15 @@ addEventListener('keydown', e => {
   else if (e.code === 'ArrowRight') { setPlaying(false); setToken(S.tok + 1); }
   else if (e.code === 'ArrowLeft') { setPlaying(false); setToken(S.tok - 1); }
   else if (e.code === 'KeyF') setFly(!S.fly);
-  else if (e.code === 'KeyT') setThreadMode({ off: 'active', active: 'all', all: 'off' }[S.threads]);
-  else if (e.code === 'Escape') select(null);
+  else if (e.code === 'KeyH') resetCamera();
+  else if (e.code === 'KeyT') setThreadMode({ off: 'active', active: 'jacobian', jacobian: 'all', all: 'off' }[S.threads]);
+  else if (e.code === 'Escape') {
+    if (S.sel) select(null);
+    else if (S.lensTok !== null) { S.lensTok = null; setToken(S.tok, false); }
+  }
 });
 
 // ---------- command bar ----------
-// "L4 #6109" / "l4 6109" → that feature; "L4" → that layer; "#6109" → that index in
-// every layer; anything else → labels containing every word.
 const labelIndex = layers.flatMap(L => Object.entries(L.labels).map(([i, lab]) => ({ l: L.l, i: +i, lab, low: lab.toLowerCase() })));
 const cmd = { results: [], active: 0 };
 
@@ -507,11 +842,11 @@ function search(q) {
 function renderCmd() {
   const el = $('cmd-results');
   if (!$('cmd-input').value.trim()) { el.innerHTML = ''; return; }
-  if (!cmd.results.length) { el.innerHTML = `<div class="cmd-empty">No matches</div>`; return; }
+  if (!cmd.results.length) { el.innerHTML = `<div class="cmd-empty">No matching coordinates or labels</div>`; return; }
   el.innerHTML = cmd.results.map((r, k) => {
     const L = layers[r.l];
     const id = r.layer ? `L${r.l}` : `L${r.l} #${r.i}`;
-    const lab = r.layer ? `Layer ${r.l}, after block ${r.l}` : (L.labels[r.i] ? esc(L.labels[r.i]) : '');
+    const lab = r.layer ? `Layer ${r.l} · residual stream after block ${r.l}` : (L.labels[r.i] ? esc(L.labels[r.i]) : '');
     const rate = r.layer ? '' : `${(L.rate[r.i] * 100).toFixed(2)}%`;
     return `<div class="cmd-row${k === cmd.active ? ' active' : ''}" data-k="${k}">
       <span class="id" style="color:${layerCss(r.l)}">${id}</span><span class="lab">${lab}</span><span class="rate num" title="Firing rate">${rate}</span></div>`;
@@ -534,7 +869,6 @@ function choose(r) {
   else {
     select({ l: r.l, i: r.i });
     flyTo(starPos(r.l, r.i), 24);
-    $('card').scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 }
 
@@ -576,8 +910,6 @@ let mouseMoved = false, down = null;
 renderer.domElement.addEventListener('pointermove', e => {
   mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   mouseMoved = true;
-  const tip = $('tip');
-  tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 12 + 'px';
 });
 renderer.domElement.addEventListener('pointerleave', () => { mouse.set(-9, -9); mouseMoved = true; });
 renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; S.anim = null; });
@@ -589,7 +921,6 @@ function pick() {
   ray.setFromCamera(mouse, camera);
   ray.params.Points.threshold = 0.9;
   const hits = ray.intersectObjects(layers.map(L => L.points), false);
-  // prefer a lit star among the first few hits, else the nearest to the ray
   let best = null, score = Infinity;
   for (const h of hits.slice(0, 12)) {
     const l = h.object.userData.layer, g = layers[l].glow[h.index];
@@ -598,11 +929,33 @@ function pick() {
   }
   S.hover = best;
   const tip = $('tip');
-  if (best) {
-    tip.style.display = 'block';
-    tip.innerHTML = `<b style="color:${layerCss(best.l)}">L${best.l} #${best.i}</b> ${featName(best.l, best.i)}`;
+  if (best && !(S.sel && S.sel.l === best.l && S.sel.i === best.i)) {
+    const L = layers[best.l];
+    const tk = trace().tokens[S.tok];
+    const now = actOf(tk, best.l, best.i);
+    const jLog = jLogitsOf(tk, best.l, best.i);
+    const jIdx = S.lensTok ?? 0;
+    const jStr = jLog ? ` · ΔL ${jLog[jIdx] >= 0 ? '+' : ''}${jLog[jIdx].toFixed(2)}` : '';
+    tip.style.color = layerCss(best.l);
+    $('tip-box').innerHTML = `
+      <div class="callout-head"><span>L${best.l} · #${best.i}</span>${now > 0 ? `<span class="num" style="color:var(--text-dim)">${now.toFixed(2)}${jStr}</span>` : ''}</div>
+      ${L.labels[best.i] ? `<div class="callout-lab">${esc(L.labels[best.i])}</div>` : ''}`;
     renderer.domElement.style.cursor = 'pointer';
-  } else { tip.style.display = 'none'; renderer.domElement.style.cursor = ''; }
+  } else {
+    tip.style.display = 'none';
+    renderer.domElement.style.cursor = best ? 'pointer' : '';
+  }
+}
+
+function placeCallout(el, worldPos) {
+  tmp.copy(worldPos).project(camera);
+  const vis = tmp.z < 1 && Math.abs(tmp.x) < 1.05 && Math.abs(tmp.y) < 1.05;
+  el.style.display = vis ? 'block' : 'none';
+  if (vis) {
+    const x = (tmp.x + 1) / 2 * innerWidth;
+    const y = (1 - tmp.y) / 2 * innerHeight;
+    el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
 }
 
 // ---------- loop ----------
@@ -612,6 +965,7 @@ addEventListener('resize', () => {
 });
 
 const tmp = new THREE.Vector3(), look = new THREE.Vector3();
+const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC1 = new THREE.Vector3(), pC2 = new THREE.Vector3(), q0 = new THREE.Vector3(), q1 = new THREE.Vector3();
 let flyU = 0;
 const clock = new THREE.Clock();
 setToken(0, false);
@@ -644,39 +998,58 @@ function frame() {
     if (changed) L.glowAttr.needsUpdate = true;
   }
 
-  // a thread lights when the feature is active at both of its ends
-  if (S.threads !== 'off') {
+  // a static tract lights when the feature is active at both of its ends
+  if (S.threads === 'active' || S.threads === 'all') {
     const tg = threadGeo.attributes.aGlow.array;
+    const vPerLink = T_SEGS * 2;
     for (const k of links) {
-      const g = Math.min(layers[k.l].glow[k.i], layers[k.l + 1].glow[k.j]);
-      tg[k.n * 2] = tg[k.n * 2 + 1] = Math.min(1, g);
+      const g = Math.min(1, Math.min(layers[k.l].glow[k.i], layers[k.l + 1].glow[k.j]));
+      const baseIdx = k.n * vPerLink;
+      if (tg[baseIdx] !== g) tg.fill(g, baseIdx, baseIdx + vPerLink);
     }
     threadGeo.attributes.aGlow.needsUpdate = true;
   }
 
   // path nodes ease toward this token's positions
-  for (let l = 0; l < NL; l++) { nodes[l].lerp(nodeTargets[l], 0.12); nodeSprites[l].position.copy(nodes[l]); }
+  for (let l = 0; l < NL; l++) {
+    nodes[l].lerp(nodeTargets[l], 0.12);
+    nodeSprites[l].position.copy(nodes[l]);
+    nodeRings[l].position.copy(nodes[l]);
+  }
   rebuildCurve();
   path.material.uniforms.uTime.value = time;
+  selChainLine.material.uniforms.uTime.value = time;
   for (const tl of trails) {
     tl.userData.age = Math.min(TRAILS, tl.userData.age + dt * S.speed / 0.55);
     tl.material.uniforms.uOpacity.value = 0.28 * Math.max(0, 1 - tl.userData.age / TRAILS);
   }
 
-  // filaments
+  // curved dendritic filaments branching off the residual node into the layer disc
   const fp = filGeo.attributes.position.array, fc = filGeo.attributes.color.array;
   fp.fill(0); fc.fill(0);
   filList.forEach(([l, i, a], k) => {
-    nodes[l].toArray(fp, k * 6);
-    starPos(l, i, tmp).toArray(fp, k * 6 + 3);
-    const c = layerColor(l).multiplyScalar(Math.min(1, a) * 0.9);
-    fc.set([c.r * 0.4, c.g * 0.4, c.b * 0.4, c.r, c.g, c.b], k * 6);
+    pA.copy(nodes[l]);
+    starPos(l, i, pB);
+    pC1.set(pA.x + (pB.x - pA.x) * 0.2, pA.y + (pB.y - pA.y) * 0.2, pA.z + 5.5);
+    pC2.set(pB.x * 0.85 + pA.x * 0.15, pB.y * 0.85 + pA.y * 0.15, pB.z + 1.8);
+    const col = layerColor(l).multiplyScalar(Math.min(1, a) * 0.95);
+    const baseIdx = k * FIL_SEGS * 6;
+    for (let s = 0; s < FIL_SEGS; s++) {
+      const t0 = s / FIL_SEGS, t1 = (s + 1) / FIL_SEGS;
+      evalCubic(pA, pC1, pC2, pB, t0, q0);
+      evalCubic(pA, pC1, pC2, pB, t1, q1);
+      const vi = baseIdx + s * 6;
+      q0.toArray(fp, vi);
+      q1.toArray(fp, vi + 3);
+      const w0 = 0.35 + 0.65 * t0, w1 = 0.35 + 0.65 * t1;
+      fc.set([col.r * w0, col.g * w0, col.b * w0, col.r * w1, col.g * w1, col.b * w1], vi);
+    }
   });
   filGeo.attributes.position.needsUpdate = true;
   filGeo.attributes.color.needsUpdate = true;
 
   // marker
-  marker.scale.setScalar(3.4);
+  marker.scale.setScalar(3.6);
 
   // camera
   if (S.fly) {
@@ -698,15 +1071,24 @@ function frame() {
     if (A.u === 1) S.anim = null;
   } else controls.update();
 
-  // layer tags
+  // layer tags anchored to left rim of each galaxy dial
   for (const L of layers) {
-    tmp.set(-R * 1.25, R * 0.95, layerZ(L.l)).project(camera);
+    tmp.set(-R * 1.26, 0, layerZ(L.l)).project(camera);
     const vis = tmp.z < 1 && Math.abs(tmp.x) < 1.1 && Math.abs(tmp.y) < 1.1;
-    L.tag.style.display = vis ? 'block' : 'none';
-    if (vis) L.tag.style.transform = `translate(${(tmp.x + 1) / 2 * innerWidth}px, ${(1 - tmp.y) / 2 * innerHeight}px)`;
+    L.tag.style.display = vis ? 'flex' : 'none';
+    if (vis) L.tag.style.left = `${(tmp.x + 1) / 2 * innerWidth}px`, L.tag.style.top = `${(1 - tmp.y) / 2 * innerHeight}px`;
   }
 
   if (mouseMoved) { pick(); mouseMoved = false; }
+
+  // Update 3D-anchored spatial callouts
+  if (S.sel) placeCallout($('sel-callout'), starPos(S.sel.l, S.sel.i, pA));
+  if (S.hover && !(S.sel && S.sel.l === S.hover.l && S.sel.i === S.hover.i)) {
+    placeCallout($('tip'), starPos(S.hover.l, S.hover.i, pA));
+  } else {
+    $('tip').style.display = 'none';
+  }
+
   composer.render();
   requestAnimationFrame(frame);
 }
