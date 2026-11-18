@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feature Sky</title>
+<style>
+  :root {
+    --bg: #030406;
+    --surface: #111318;
+    --line: #262a33;
+    --text: #e6e8ec;
+    --muted: #8b919d;
+    --accent: #f2b84b;   /* UI accent; deliberately outside the cyan→magenta layer palette */
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); overflow: hidden; }
+  canvas { display: block; }
+  .surface { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+  h2 { margin: 0 0 6px; font: 600 12px/1.3 var(--sans); color: var(--muted); }
+  .num { font-variant-numeric: tabular-nums; }
+
+  #title { position: fixed; top: 16px; left: 16px; padding: 10px 12px; display: flex; gap: 12px; align-items: center; }
+  #title h1 { margin: 0; font: 600 14px/1 var(--sans); }
+
+  button, select { font: 12px var(--sans); color: var(--text); background: #1a1d24; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; cursor: pointer; }
+  button:hover, select:hover { border-color: #3a3f4a; }
+  button.on { background: var(--accent); border-color: var(--accent); color: #1a1406; }
+  .seg { display: flex; }
+  .seg button { border-radius: 0; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; }
+  .seg button + button { border-left: 0; }
+  .ctl-label { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  table.thread { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 12px; }
+  table.thread th { text-align: left; font-weight: 500; color: var(--muted); padding: 2px 4px; }
+  table.thread td { padding: 2px 4px; }
+  table.thread th:not(:first-child), table.thread td:not(:first-child) { text-align: right; }
+  table.thread tr[data-l] { cursor: pointer; }
+  table.thread tr[data-l]:hover { background: #1a1d24; }
+  table.thread tr.self td:first-child { font-weight: 700; }
+  select { max-width: 280px; }
+
+  #panel { position: fixed; top: 16px; right: 16px; bottom: 196px; width: 330px; padding: 12px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+  .row { display: grid; grid-template-columns: 26px 1fr; gap: 6px; align-items: center; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
+  .row:hover { background: #1a1d24; }
+  .row .lid { font-size: 11px; font-weight: 600; }
+  .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .row .name .fid { color: var(--muted); margin-right: 6px; }
+  .bar { height: 2px; border-radius: 1px; margin-top: 2px; }
+  .layer-group { margin-bottom: 8px; }
+  .next { display: grid; grid-template-columns: 1fr 48px; gap: 6px; align-items: center; font-size: 12px; }
+  .next .tok { white-space: pre; font-family: var(--mono); }  /* literal token strings: leading spaces matter */
+  .next .p { text-align: right; color: var(--muted); }
+
+  #card { display: none; }
+  #card.show { display: block; }
+  #card header { display: flex; justify-content: space-between; align-items: baseline; }
+  #card h3 { margin: 0 0 8px; font: 600 14px/1.3 var(--sans); }
+  #card dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0 0 10px; font-size: 12px; }
+  #card dt { color: var(--muted); }
+  #card dd { margin: 0; }
+  .ex { font-size: 12px; line-height: 1.5; color: #b4bac5; margin-bottom: 8px; word-break: break-word; }
+  .ex mark { background: none; font-weight: 700; }
+  .ex .act { color: var(--muted); float: right; margin-left: 8px; }
+
+  #dock { position: fixed; left: 16px; right: 16px; bottom: 16px; height: 168px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+  #transport { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #transport label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+  #speed { width: 90px; accent-color: var(--accent); }
+  #transcript { flex: 1; overflow-y: auto; font-size: 14px; line-height: 1.7; white-space: pre-wrap; color: var(--muted); }
+  #transcript span { cursor: pointer; border-radius: 2px; }
+  #transcript span.past, #transcript span.gen.past { color: var(--text); }
+  #transcript span.cur { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+
+  #tip { position: fixed; pointer-events: none; padding: 4px 8px; font-size: 12px; display: none; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .layer-tag { position: fixed; top: 0; left: 0; pointer-events: none; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  #cmd { position: fixed; top: 72px; left: 50%; transform: translateX(-50%); width: min(460px, calc(100vw - 32px)); padding: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+  #cmd-input { width: 100%; font: 15px var(--sans); color: var(--text); background: none; border: 0; outline: 0; padding: 8px 10px; }
+  #cmd-results:not(:empty) { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+  .cmd-row { display: grid; grid-template-columns: 76px 1fr auto; gap: 10px; align-items: baseline; padding: 6px 10px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+  .cmd-row.active { background: #1f232b; }
+  .cmd-row .id { font-weight: 600; }
+  .cmd-row .lab { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmd-row .rate { color: var(--muted); font-size: 12px; }
+  .cmd-empty { padding: 6px 10px; color: var(--muted); font-size: 13px; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; color: var(--muted); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="loading">Loading…</div>
+
+<div id="title" class="surface">
+  <h1 title="stories_gpt_384w6l_full: TopK SAEs (6,144 features, k=32) on the residual stream after each block">Feature Sky</h1>
+  <div class="seg">
+    <button id="mode-orbit" class="on" title="Drag to orbit, scroll to zoom">Free camera</button>
+    <button id="mode-fly" title="Follow token (F)">Follow token</button>
+  </div>
+  <button id="find" title="Find a feature or layer (/ or ⌘K)">Find</button>
+  <span class="ctl-label">Threads</span>
+  <div class="seg" title="Lines joining each feature to its match in the next layer (T cycles)">
+    <button id="threads-off">Off</button>
+    <button id="threads-active" class="on" title="Only threads whose features are both active on this token">Active</button>
+    <button id="threads-all" title="All threads, brighter where the two features often fire together">All</button>
+  </div>
+</div>
+
+<div id="panel" class="surface">
+  <section>
+    <h2>Top next tokens</h2>
+    <div id="next"></div>
+  </section>
+  <section>
+    <h2>Most active features</h2>
+    <div id="now"></div>
+  </section>
+  <section id="card">
+    <header><h2>Selected feature</h2><button id="clear" title="Clear selection (Esc)">Clear</button></header>
+    <div id="card-body"></div>
+  </section>
+</div>
+
+<div id="dock" class="surface">
+  <div id="transport">
+    <select id="prompt" title="Prompt"></select>
+    <button id="prev" title="Previous token (←)">◀</button>
+    <button id="play" title="Pause (Space)">Pause</button>
+    <button id="nextbtn" title="Next token (→)">▶</button>
+    <label>Speed <input id="speed" type="range" min="0.25" max="4" step="0.25" value="1"><span id="speed-out" class="num">1×</span></label>
+  </div>
+  <div id="transcript"></div>
+</div>
+
+<div id="cmd" class="surface" hidden>
+  <input id="cmd-input" placeholder="L4 #6109, L4, #6109 or a label" autocomplete="off" spellcheck="false">
+  <div id="cmd-results"></div>
+</div>
+
+<div id="tip" class="surface"></div>
+<div id="tags"></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
