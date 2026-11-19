@@ -11,10 +11,18 @@
     {
       devShells = forAllSystems (pkgs:
         let
-          # torch loads tiny-lm's model and SAEs; umap-learn makes the star layouts.
+          # torch loads tiny-lm and Hugging Face models/SAEs; transformers/safetensors/huggingface-hub
+          # support HF-compatible causal LMs and SAEs; umap-learn makes the star layouts.
           # The viewer itself needs nothing: three.js comes from a CDN, and any
           # static file server will do (python -m http.server).
-          pythonEnv = pkgs.python3.withPackages (ps: [ ps.numpy ps.torch ps.umap-learn ]);
+          pythonEnv = pkgs.python3.withPackages (ps: [
+            ps.numpy
+            ps.torch
+            ps.umap-learn
+            ps.transformers
+            ps.safetensors
+            ps.huggingface-hub
+          ]);
         in
         {
           default = pkgs.mkShell {

@@ -9,7 +9,6 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 const R = 40;            // galaxy radius (world units)
 const DZ = 60;           // distance between layers along the flight axis
 const FLAT = 0.35;       // squash the UMAP's third axis so each layer is a thick disc
-const NL = 6;
 // Stellar spectral sequence (O/B blue-ice -> A/F celadon-ivory -> G/K solar gold -> M coral)
 const SPECTRUM = [
   [214, 78, 72],
@@ -19,15 +18,6 @@ const SPECTRUM = [
   [28, 82, 69],
   [10, 74, 67],
 ];
-const layerColor = l => {
-  const [h, s, v] = SPECTRUM[l];
-  return new THREE.Color().setHSL(h / 360, s / 100, v / 100);
-};
-const layerCss = (l, a = 1) => {
-  const [h, s, v] = SPECTRUM[l];
-  return `hsla(${h}, ${s}%, ${v}%, ${a})`;
-};
-const layerZ = l => -l * DZ;
 
 const $ = id => document.getElementById(id);
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -39,9 +29,40 @@ const [layout, traces, threadRows] = await Promise.all([
   fetch('data/traces.json').then(r => r.json()),
   fetch('data/threads.json').then(r => r.json()),
 ]);
+const NL = layout.layers.length;
+const layerIndices = layout.layer_indices || layout.layers.map((L, i) => L.layer ?? i);
+const layerNum = l => layerIndices[l];
+
+if (layout.sae_summary) {
+  const sub = document.querySelector('.brand-sub');
+  if (sub) sub.textContent = layout.sae_summary;
+}
+if (layout.model) {
+  const brand = document.querySelector('.brand');
+  if (brand) brand.title = `${layout.model}: ${layout.sae_summary || 'SAE'} (layers ${layerIndices.join(', ')})`;
+}
+
+function spectrumHSL(l) {
+  const u = NL > 1 ? l / (NL - 1) : 0.5;
+  const pos = u * (SPECTRUM.length - 1);
+  const i0 = Math.floor(pos), i1 = Math.min(SPECTRUM.length - 1, Math.ceil(pos));
+  const t = pos - i0;
+  const a = SPECTRUM[i0], b = SPECTRUM[i1];
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+const layerColor = l => {
+  const [h, s, v] = spectrumHSL(l);
+  return new THREE.Color().setHSL(h / 360, s / 100, v / 100);
+};
+const layerCss = (l, a = 1) => {
+  const [h, s, v] = spectrumHSL(l);
+  return `hsla(${h.toFixed(1)}, ${s.toFixed(1)}%, ${v.toFixed(1)}%, ${a})`;
+};
+const layerZ = l => -l * DZ;
+
 const featCache = {};
 async function examples(l) {
-  if (!featCache[l]) featCache[l] = fetch(`data/features_L${l}.json`).then(r => r.json());
+  if (!featCache[l]) featCache[l] = fetch(`data/features_L${layerNum(l)}.json`).then(r => r.json());
   return featCache[l];
 }
 
@@ -53,8 +74,10 @@ document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030509);
-const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 4000);
-const HOME = { pos: new THREE.Vector3(150, 70, 80), target: new THREE.Vector3(0, 0, -2.5 * DZ) };
+const midZ = -0.5 * (NL - 1) * DZ;
+const spanScale = Math.sqrt(Math.max(1, (NL - 1) / 5));
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, Math.max(4000, NL * DZ * 6));
+const HOME = { pos: new THREE.Vector3(150 * spanScale, 70 * spanScale, 80), target: new THREE.Vector3(0, 0, midZ) };
 camera.position.copy(HOME.pos);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -73,7 +96,7 @@ composer.addPass(new OutputPass());
   const n = 4000, p = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
     const v = new THREE.Vector3().randomDirection().multiplyScalar(700 + Math.random() * 900);
-    v.z -= 2.5 * DZ;
+    v.z += midZ;
     p.set([v.x, v.y, v.z], i * 3);
   }
   const g = new THREE.BufferGeometry();
@@ -191,7 +214,7 @@ const layers = layout.layers.map((L, l) => {
   const tag = document.createElement('div');
   tag.className = 'layer-tag';
   tag.style.color = layerCss(l);
-  tag.innerHTML = `<span class="lt-sub num"></span><span>L${l}</span>`;
+  tag.innerHTML = `<span class="lt-sub num"></span><span>L${layerNum(l)}</span>`;
   $('tags').append(tag);
 
   return { l, M, points, pos, glow, glowAttr, target: new Float32Array(M), peak: L.peak, labels: L.labels, rate: L.rate, tag, tagSub: tag.firstElementChild, mat };
@@ -376,7 +399,7 @@ threadLines.frustumCulled = false;
 scene.add(threadLines);
 
 // ---------- Dynamic block-mediated Jacobian causal tracts ----------
-const MAX_JAC_EDGES = (NL - 1) * 16;
+const MAX_JAC_EDGES = Math.max(1, (NL - 1) * 16);
 const JAC_SEGS = 8;
 const jacGeo = new THREE.BufferGeometry();
 jacGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_JAC_EDGES * JAC_SEGS * 6), 3).setUsage(THREE.DynamicDrawUsage));
@@ -511,7 +534,7 @@ marker.visible = false;
 scene.add(marker);
 
 // ---------- playback state ----------
-const S = { prompt: 0, tok: 0, playing: true, speed: 1, fly: false, sel: null, hover: null, clock: 0, hold: 0, threads: 'active', lensTok: null, labelledOnly: false };
+const S = { prompt: 0, tok: 0, playing: true, speed: 1, fly: false, sel: null, hover: null, clock: 0, hold: 0, threads: 'active', lensTok: null, labelledOnly: false, shadeMode: 'act' };
 const trace = () => traces[S.prompt];
 
 function norm(l, i, v) { return Math.min(1.5, v / (layers[l].peak[i] || v || 1)); }
@@ -525,6 +548,12 @@ function jLogitsOf(tk, l, i) {
   if (!jLog) return null;
   const j = idx.indexOf(i);
   return j < 0 ? null : jLog[j];
+}
+function crossSrcOf(tk, l, i) {
+  const [idx, , , src] = tk.acts[l];
+  if (!src) return null;
+  const j = idx.indexOf(i);
+  return j < 0 ? null : src[j];
 }
 
 function setToken(t, pushTrail = true) {
@@ -574,22 +603,70 @@ function setToken(t, pushTrail = true) {
 }
 
 // ---------- HUD ----------
+function setShadeMode(mode) {
+  S.shadeMode = mode;
+  $('shade-act').classList.toggle('on', mode === 'act');
+  $('shade-causal').classList.toggle('on', mode === 'causal');
+  renderTranscript();
+  if (S.sel) renderCard();
+}
+
 function renderTranscript() {
   const tr = trace(), el = $('transcript');
   if (el.dataset.prompt !== String(S.prompt)) {
     el.dataset.prompt = S.prompt;
     el.innerHTML = tr.tokens.map((tk, t) => `<span data-t="${t}" class="${t >= tr.n_prompt ? 'gen' : ''}">${esc(tk.text)}</span>`).join('');
   }
+  const hasCross = !!S.sel && !!crossSrcOf(tr.tokens[S.tok], S.sel.l, S.sel.i);
+  $('shade-ctl').classList.toggle('show', !!S.sel);
+  $('shade-causal').style.opacity = hasCross ? '' : '0.45';
+
+  let srcMap = null, srcMax = 0.5;
+  if (S.sel && S.shadeMode === 'causal') {
+    const src = crossSrcOf(tr.tokens[S.tok], S.sel.l, S.sel.i);
+    if (src && src.length) {
+      srcMap = new Map(src);
+      srcMax = Math.max(0.5, ...src.map(([, v]) => Math.abs(v)));
+    }
+  }
+
   const spans = el.children;
   for (let t = 0; t < spans.length; t++) {
     const s = spans[t];
     s.classList.toggle('past', t < S.tok);
     s.classList.toggle('cur', t === S.tok);
-    if (S.sel) {
+    if (S.sel && S.shadeMode === 'causal') {
+      if (t > S.tok) {
+        s.style.background = '';
+        s.style.color = '';
+        s.style.opacity = '0.42';
+        s.title = '';
+      } else {
+        s.style.opacity = '';
+        const v = srcMap ? (srcMap.get(t) ?? 0) : 0;
+        if (Math.abs(v) > 0.02) {
+          const alpha = Math.min(0.68, 0.14 + (Math.abs(v) / srcMax) * 0.54);
+          s.style.background = v > 0 ? `rgba(120, 217, 166, ${alpha.toFixed(3)})` : `rgba(224, 108, 117, ${alpha.toFixed(3)})`;
+          s.style.color = '#fff';
+          s.title = `Causal push into L${layerNum(S.sel.l)} #${S.sel.i} at tok ${S.tok + 1}: ${v > 0 ? '+' : ''}${v.toFixed(2)}`;
+        } else {
+          s.style.background = '';
+          s.style.color = '';
+          s.title = '';
+        }
+      }
+    } else if (S.sel) {
+      s.style.opacity = '';
+      s.title = '';
       const a = norm(S.sel.l, S.sel.i, actOf(tr.tokens[t], S.sel.l, S.sel.i));
       s.style.background = a > 0 ? layerCss(S.sel.l, Math.min(0.65, 0.14 + a * 0.45)) : '';
       s.style.color = a > 0 ? '#fff' : '';
-    } else { s.style.background = ''; s.style.color = ''; }
+    } else {
+      s.style.background = '';
+      s.style.color = '';
+      s.style.opacity = '';
+      s.title = '';
+    }
   }
   spans[S.tok]?.scrollIntoView({ block: 'nearest' });
 }
@@ -634,7 +711,7 @@ function renderNow(tk) {
         .slice(0, 3);
     }
     html += `<div class="layer-group">
-      <div class="layer-gutter" style="color:${layerCss(l)}">L${l}</div>
+      <div class="layer-gutter" style="color:${layerCss(l)}">L${layerNum(l)}</div>
       <div class="layer-rows">` + top.map(([i, v, isJ]) => {
         const isSel = S.sel && S.sel.l === l && S.sel.i === i;
         const label = featName(l, i) || `<span style="color:var(--muted)">—</span>`;
@@ -666,7 +743,7 @@ function updateSelCalloutText() {
   const topPush = jLog ? ` · ΔL ${jLog[0] >= 0 ? '+' : ''}${jLog[0].toFixed(2)}` : '';
   el.style.color = layerCss(l);
   $('sel-box').innerHTML = `
-    <div class="callout-head"><span>L${l} · #${i}</span><span class="num" style="color:var(--text-dim)">${now > 0 ? `ACT ${now.toFixed(2)}${topPush}` : 'IDLE'}</span></div>
+    <div class="callout-head"><span>L${layerNum(l)} · #${i}</span><span class="num" style="color:var(--text-dim)">${now > 0 ? `ACT ${now.toFixed(2)}${topPush}` : 'IDLE'}</span></div>
     ${L.labels[i] ? `<div class="callout-lab">${esc(L.labels[i])}</div>` : ''}
     <div class="callout-meta num">PK ${L.peak[i].toFixed(2)} · RATE ${(L.rate[i] * 100).toFixed(2)}%</div>`;
 }
@@ -693,7 +770,33 @@ function jacobianCardSections(tk, l, i) {
       }).join('') + `</div>`;
   }
 
-  // 2. Block-mediated Jacobian causal edges connected to (l, i) on the current token
+  // 2. Cross-token causal source attribution (which earlier tokens s <= t drive this feature)
+  const src = crossSrcOf(tk, l, i);
+  if (src && src.length) {
+    const trToks = trace().tokens;
+    const maxAbs = Math.max(0.4, ...src.map(([, v]) => Math.abs(v)));
+    const onCls = S.shadeMode === 'causal' ? ' on' : '';
+    out += `<h2 class="sec-label">
+        <span>Causal source tokens (now)</span>
+        <span class="sec-toggle${onCls}" data-toggle-shade="1" title="Toggle causal transcript shading (C)">${S.shadeMode === 'causal' ? 'SHADING ON' : 'SHADE'}</span>
+      </h2>
+      <div class="j-logit-grid num">` +
+      src.map(([sPos, v]) => {
+        const w = Math.min(50, Math.abs(v) / maxAbs * 50).toFixed(1);
+        const left = v >= 0 ? '50%' : `${(50 - w).toFixed(1)}%`;
+        const col = v >= 0 ? 'var(--pos)' : 'var(--neg)';
+        const sign = v > 0 ? '+' : '';
+        const tokText = trToks[sPos] ? show(JSON.stringify(trToks[sPos].text).slice(1, -1)) : '?';
+        const tag = sPos === S.tok ? 'self' : `@${String(sPos + 1).padStart(2, '0')}`;
+        return `<div class="j-logit-row clickable" data-src-t="${sPos}" title="Jump to token ${sPos + 1}">
+          <span class="tok"><span class="j-src-pos">${tag}</span>"${tokText}"</span>
+          <div class="j-bar-track"><div class="j-bar-zero"></div><div class="j-bar-fill" style="left:${left};width:${w}%;background:${col}"></div></div>
+          <span class="j-logit-val" style="color:${Math.abs(v) > 0.02 ? col : 'var(--muted)'}">${sign}${v.toFixed(2)}</span>
+        </div>`;
+      }).join('') + `</div>`;
+  }
+
+  // 3. Block-mediated Jacobian causal edges connected to (l, i) on the current token
   if (tk.jac) {
     const incoming = l > 0 ? tk.jac[l - 1].filter(([, j]) => j === i).map(([u, , raw]) => ({ dir: '←', l: l - 1, i: u, raw })) : [];
     const outgoing = l < NL - 1 ? tk.jac[l].filter(([u]) => u === i).map(([, v, raw]) => ({ dir: '→', l: l + 1, i: v, raw })) : [];
@@ -706,7 +809,7 @@ function jacobianCardSections(tk, l, i) {
           const sign = e.raw > 0 ? '+' : '';
           const col = e.raw >= 0 ? 'var(--pos)' : 'var(--neg)';
           return `<tr data-l="${e.l}" data-i="${e.i}">
-            <td style="color:${layerCss(e.l)}">${e.dir} L${e.l} #${e.i}</td>
+            <td style="color:${layerCss(e.l)}">${e.dir} L${layerNum(e.l)} #${e.i}</td>
             <td class="j-label">${featName(e.l, e.i) || '—'}</td>
             <td style="color:${col}">${sign}${e.raw.toFixed(2)}</td>
           </tr>`;
@@ -722,7 +825,7 @@ async function renderCard() {
   const { l, i } = S.sel, L = layers[l];
   card.classList.add('show');
   $('card-coord').style.color = layerCss(l);
-  $('card-coord').textContent = `Layer ${l} · Feature #${i}`;
+  $('card-coord').textContent = `Layer ${layerNum(l)} · Feature #${i}`;
   $('card-title').textContent = L.labels[i] || `Unlabeled #${i}`;
 
   const tk = trace().tokens[S.tok];
@@ -737,7 +840,7 @@ async function renderCard() {
   if (S.sel?.l !== l || S.sel?.i !== i) return;
   $('card-body').innerHTML = head + `<div class="ex-list">` + (ex.length ? ex.map(([a, left, tok, right]) =>
     `<div class="ex"><span class="act num">${a.toFixed(2)}</span><span>…${show(left)}<mark style="color:${layerCss(l)}">${show(tok)}</mark>${show(right)}…</span></div>`).join('')
-    : `<div class="ex"><span class="act">—</span><span>Never fired in 500k tokens.</span></div>`) + `</div>`;
+    : `<div class="ex"><span class="act">—</span><span>No activating contexts recorded.</span></div>`) + `</div>`;
 }
 
 function threadTable(l, i) {
@@ -747,7 +850,7 @@ function threadTable(l, i) {
   return `<h2 class="sec-label"><span>Static cosine tract</span></h2><table class="thread num">
     <tr><th>Coord</th><th title="Decoder cosine with the previous layer's match">Cos</th><th title="Of tokens where either fires, the share where both do (8k held-out tokens)">Co-fire</th><th>Now</th></tr>` +
     c.map(s => `<tr data-l="${s.l}" data-i="${s.i}" class="${s.l === l ? 'self' : ''}">
-      <td style="color:${layerCss(s.l)}">L${s.l} #${s.i}</td>
+      <td style="color:${layerCss(s.l)}">L${layerNum(s.l)} #${s.i}</td>
       <td>${s.link ? s.link.cos.toFixed(2) : '—'}</td>
       <td>${s.link ? Math.round(s.link.co * 100) + '%' : '—'}</td>
       <td>${actOf(tk, s.l, s.i) ? actOf(tk, s.l, s.i).toFixed(2) : '·'}</td></tr>`).join('') + `</table>`;
@@ -787,7 +890,16 @@ $('speed').oninput = e => { S.speed = +e.target.value; $('speed-out').textConten
 $('clear').onclick = () => select(null);
 $('reset-cam').onclick = resetCamera;
 for (const m of ['off', 'active', 'jacobian', 'all']) $(`threads-${m}`).onclick = () => setThreadMode(m);
-$('card-body').onclick = e => { const r = e.target.closest('tr[data-l]'); if (r) select({ l: +r.dataset.l, i: +r.dataset.i }); };
+$('card-body').onclick = e => {
+  const tog = e.target.closest('[data-toggle-shade]');
+  if (tog) { setShadeMode(S.shadeMode === 'causal' ? 'act' : 'causal'); return; }
+  const srcRow = e.target.closest('[data-src-t]');
+  if (srcRow) { setPlaying(false); setToken(+srcRow.dataset.srcT); return; }
+  const r = e.target.closest('tr[data-l]');
+  if (r) select({ l: +r.dataset.l, i: +r.dataset.i });
+};
+$('shade-act').onclick = () => setShadeMode('act');
+$('shade-causal').onclick = () => setShadeMode('causal');
 $('transcript').onclick = e => { const t = e.target.dataset?.t; if (t != null) { setPlaying(false); setToken(+t); } };
 $('now').onclick = e => { const r = e.target.closest('.row'); if (r) select({ l: +r.dataset.l, i: +r.dataset.i }); };
 $('next').onclick = e => {
@@ -838,6 +950,7 @@ addEventListener('keydown', e => {
   else if (e.code === 'KeyF') setFly(!S.fly);
   else if (e.code === 'KeyH') resetCamera();
   else if (e.code === 'KeyL') setLabelledOnly(!S.labelledOnly);
+  else if (e.code === 'KeyC') { if (S.sel) setShadeMode(S.shadeMode === 'causal' ? 'act' : 'causal'); }
   else if (e.code === 'KeyT') setThreadMode({ off: 'active', active: 'jacobian', jacobian: 'all', all: 'off' }[S.threads]);
   else if (e.code === 'Escape') {
     if (S.sel) select(null);
@@ -853,9 +966,18 @@ function search(q) {
   q = q.trim();
   if (!q) return [];
   let m;
-  if ((m = q.match(/^l\s*([0-5])\s*#?\s*(\d+)$/i)) && +m[2] < layers[+m[1]].M) return [{ l: +m[1], i: +m[2] }];
-  if ((m = q.match(/^l\s*([0-5])$/i))) return [{ l: +m[1], layer: true }];
-  if ((m = q.match(/^#?(\d+)$/)) && +m[1] < layers[0].M) return layers.map(L => ({ l: L.l, i: +m[1] }));
+  if ((m = q.match(/^l\s*(\d+)\s*#?\s*(\d+)$/i))) {
+    const slot = layerIndices.indexOf(+m[1]);
+    return (slot >= 0 && +m[2] < layers[slot].M) ? [{ l: slot, i: +m[2] }] : [];
+  }
+  if ((m = q.match(/^l\s*(\d+)$/i))) {
+    const slot = layerIndices.indexOf(+m[1]);
+    return slot >= 0 ? [{ l: slot, layer: true }] : [];
+  }
+  if ((m = q.match(/^#?(\d+)$/))) {
+    const fid = +m[1];
+    return layers.filter(L => fid < L.M).map(L => ({ l: L.l, i: fid }));
+  }
   const words = q.toLowerCase().split(/\s+/);
   return labelIndex
     .filter(f => words.every(w => f.low.includes(w)))
@@ -870,8 +992,8 @@ function renderCmd() {
   if (!cmd.results.length) { el.innerHTML = `<div class="cmd-empty">No matching coordinates or labels</div>`; return; }
   el.innerHTML = cmd.results.map((r, k) => {
     const L = layers[r.l];
-    const id = r.layer ? `L${r.l}` : `L${r.l} #${r.i}`;
-    const lab = r.layer ? `Layer ${r.l} · residual stream after block ${r.l}` : (L.labels[r.i] ? esc(L.labels[r.i]) : '');
+    const id = r.layer ? `L${layerNum(r.l)}` : `L${layerNum(r.l)} #${r.i}`;
+    const lab = r.layer ? `Layer ${layerNum(r.l)} · residual stream after block ${layerNum(r.l)}` : (L.labels[r.i] ? esc(L.labels[r.i]) : '');
     const rate = r.layer ? '' : `${(L.rate[r.i] * 100).toFixed(2)}%`;
     return `<div class="cmd-row${k === cmd.active ? ' active' : ''}" data-k="${k}">
       <span class="id" style="color:${layerCss(r.l)}">${id}</span><span class="lab">${lab}</span><span class="rate num" title="Firing rate">${rate}</span></div>`;
@@ -967,7 +1089,7 @@ function pick() {
     const jStr = jLog ? ` · ΔL ${jLog[jIdx] >= 0 ? '+' : ''}${jLog[jIdx].toFixed(2)}` : '';
     tip.style.color = layerCss(best.l);
     $('tip-box').innerHTML = `
-      <div class="callout-head"><span>L${best.l} · #${best.i}</span>${now > 0 ? `<span class="num" style="color:var(--text-dim)">${now.toFixed(2)}${jStr}</span>` : ''}</div>
+      <div class="callout-head"><span>L${layerNum(best.l)} · #${best.i}</span>${now > 0 ? `<span class="num" style="color:var(--text-dim)">${now.toFixed(2)}${jStr}</span>` : ''}</div>
       ${L.labels[best.i] ? `<div class="callout-lab">${esc(L.labels[best.i])}</div>` : ''}`;
     renderer.domElement.style.cursor = 'pointer';
   } else {
