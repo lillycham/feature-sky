@@ -24,11 +24,15 @@ const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&
 const show = s => esc(s).replace(/\n/g, '↵');
 
 // ---------- data ----------
-const [layout, traces, threadRows] = await Promise.all([
+const [layout, rawTraces, rawThreads] = await Promise.all([
   fetch('data/layout.json').then(r => r.json()),
-  fetch('data/traces.json').then(r => r.json()),
-  fetch('data/threads.json').then(r => r.json()),
+  fetch('data/traces.json').then(r => r.ok ? r.json() : []).catch(() => []),
+  fetch('data/threads.json').then(r => r.ok ? r.json() : []).catch(() => []),
 ]);
+const traces = Array.isArray(rawTraces) ? rawTraces : [];
+const threadRows = Array.isArray(rawThreads) ? rawThreads : [];
+const hasTraces = traces.length > 0;
+const itkMeta = layout.interptoolkit || null;
 const NL = layout.layers.length;
 const layerIndices = layout.layer_indices || layout.layers.map((L, i) => L.layer ?? i);
 const layerNum = l => layerIndices[l];
@@ -40,6 +44,12 @@ if (layout.sae_summary) {
 if (layout.model) {
   const brand = document.querySelector('.brand');
   if (brand) brand.title = `${layout.model}: ${layout.sae_summary || 'SAE'} (layers ${layerIndices.join(', ')})`;
+}
+if (itkMeta?.back_url) {
+  const grp = document.createElement('div');
+  grp.className = 'ctl-group';
+  grp.innerHTML = `<a href="${esc(itkMeta.back_url)}" style="color:var(--accent);text-decoration:none;font:500 11px/1 var(--mono);padding:4px 6px">← InterpToolkit</a>`;
+  $('title')?.appendChild(grp);
 }
 
 function spectrumHSL(l) {
@@ -534,22 +544,26 @@ marker.visible = false;
 scene.add(marker);
 
 // ---------- playback state ----------
-const S = { prompt: 0, tok: 0, playing: true, speed: 1, fly: false, sel: null, hover: null, clock: 0, hold: 0, threads: 'active', lensTok: null, labelledOnly: false, shadeMode: 'act' };
-const trace = () => traces[S.prompt];
+const S = { prompt: 0, tok: 0, playing: hasTraces, speed: 1, fly: false, sel: null, hover: null, clock: 0, hold: 0, threads: hasTraces ? 'active' : (links.length ? 'all' : 'off'), lensTok: null, labelledOnly: false, shadeMode: 'act' };
+const trace = () => (hasTraces ? traces[S.prompt] : null);
+const curTok = () => (hasTraces ? trace()?.tokens?.[S.tok] ?? null : null);
 
 function norm(l, i, v) { return Math.min(1.5, v / (layers[l].peak[i] || v || 1)); }
 function actOf(tk, l, i) {
+  if (!tk) return 0;
   const [idx, val] = tk.acts[l];
   const j = idx.indexOf(i);
   return j < 0 ? 0 : val[j];
 }
 function jLogitsOf(tk, l, i) {
+  if (!tk) return null;
   const [idx, , jLog] = tk.acts[l];
   if (!jLog) return null;
   const j = idx.indexOf(i);
   return j < 0 ? null : jLog[j];
 }
 function crossSrcOf(tk, l, i) {
+  if (!tk) return null;
   const [idx, , , src] = tk.acts[l];
   if (!src) return null;
   const j = idx.indexOf(i);
@@ -557,6 +571,11 @@ function crossSrcOf(tk, l, i) {
 }
 
 function setToken(t, pushTrail = true) {
+  if (!hasTraces) {
+    updateSelCalloutText();
+    if (S.sel) renderCard();
+    return;
+  }
   const tr = trace();
   t = Math.max(0, Math.min(tr.tokens.length - 1, t));
   if (pushTrail && curve && t !== S.tok) {
@@ -612,6 +631,7 @@ function setShadeMode(mode) {
 }
 
 function renderTranscript() {
+  if (!hasTraces) return;
   const tr = trace(), el = $('transcript');
   if (el.dataset.prompt !== String(S.prompt)) {
     el.dataset.prompt = S.prompt;
@@ -677,6 +697,7 @@ function featName(l, i) {
 }
 
 function renderNow(tk) {
+  if (!tk) return;
   const lensTokStr = S.lensTok !== null && tk.next[S.lensTok] ? show(JSON.stringify(tk.next[S.lensTok][0]).slice(1, -1)) : null;
   $('lens-status').innerHTML = S.lensTok !== null
     ? `<span class="lens-badge" title="Clear Jacobian logit lens">J-LENS [×]</span>`
@@ -737,18 +758,19 @@ function updateSelCalloutText() {
   const el = $('sel-callout');
   if (!S.sel) { el.style.display = 'none'; return; }
   const { l, i } = S.sel, L = layers[l];
-  const tk = trace().tokens[S.tok];
+  const tk = curTok();
   const now = actOf(tk, l, i);
   const jLog = jLogitsOf(tk, l, i);
   const topPush = jLog ? ` · ΔL ${jLog[0] >= 0 ? '+' : ''}${jLog[0].toFixed(2)}` : '';
   el.style.color = layerCss(l);
   $('sel-box').innerHTML = `
-    <div class="callout-head"><span>L${layerNum(l)} · #${i}</span><span class="num" style="color:var(--text-dim)">${now > 0 ? `ACT ${now.toFixed(2)}${topPush}` : 'IDLE'}</span></div>
+    <div class="callout-head"><span>L${layerNum(l)} · #${i}</span><span class="num" style="color:var(--text-dim)">${hasTraces ? (now > 0 ? `ACT ${now.toFixed(2)}${topPush}` : 'IDLE') : 'STATIC'}</span></div>
     ${L.labels[i] ? `<div class="callout-lab">${esc(L.labels[i])}</div>` : ''}
     <div class="callout-meta num">PK ${L.peak[i].toFixed(2)} · RATE ${(L.rate[i] * 100).toFixed(2)}%</div>`;
 }
 
 function jacobianCardSections(tk, l, i) {
+  if (!tk) return '';
   let out = '';
   // 1. Per-feature suffix Jacobian logit push on the top-5 next tokens
   const jLog = jLogitsOf(tk, l, i);
@@ -828,25 +850,51 @@ async function renderCard() {
   $('card-coord').textContent = `Layer ${layerNum(l)} · Feature #${i}`;
   $('card-title').textContent = L.labels[i] || `Unlabeled #${i}`;
 
-  const tk = trace().tokens[S.tok];
+  const tk = curTok();
   const now = actOf(tk, l, i);
-  const head = `<dl class="stat-strip num">
+  const labelEditor = itkMeta?.label_endpoint
+    ? `<div style="display:flex;gap:6px;margin:0 0 10px 0">
+        <input id="sky-lbl-in" type="text" value="${esc(L.labels[i] || '')}" placeholder="Edit label..." style="flex:1;background:rgba(255,255,255,0.05);color:var(--text);border:1px solid var(--line-strong);padding:4px 7px;font:400 12px/1.2 var(--sans);outline:none" />
+        <button id="sky-lbl-save" style="background:rgba(229,192,123,0.16);color:var(--accent);border:1px solid var(--line-strong);padding:4px 8px;cursor:pointer;font:500 11px/1 var(--mono)">Save</button>
+      </div>`
+    : '';
+  const head = `${labelEditor}<dl class="stat-strip num">
       <div class="stat-cell"><dt>Firing rate</dt><dd>${(L.rate[i] * 100).toFixed(3)}%</dd></div>
       <div class="stat-cell"><dt>Peak act</dt><dd>${L.peak[i].toFixed(2)}</dd></div>
-      <div class="stat-cell"><dt>Current</dt><dd>${now.toFixed(2)}</dd></div>
+      <div class="stat-cell"><dt>Current</dt><dd>${hasTraces ? now.toFixed(2) : '—'}</dd></div>
     </dl>${jacobianCardSections(tk, l, i)}${threadTable(l, i)}<h2 class="sec-label"><span>Top contexts</span><span>act</span></h2>`;
   $('card-body').innerHTML = head + `<div class="ex"><span class="act">…</span><span>Loading…</span></div>`;
-  const ex = (await examples(l))[i];
+  const ex = (await examples(l))[i] || [];
   if (S.sel?.l !== l || S.sel?.i !== i) return;
   $('card-body').innerHTML = head + `<div class="ex-list">` + (ex.length ? ex.map(([a, left, tok, right]) =>
     `<div class="ex"><span class="act num">${a.toFixed(2)}</span><span>…${show(left)}<mark style="color:${layerCss(l)}">${show(tok)}</mark>${show(right)}…</span></div>`).join('')
     : `<div class="ex"><span class="act">—</span><span>No activating contexts recorded.</span></div>`) + `</div>`;
+
+  const saveBtn = $('sky-lbl-save');
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const val = ($('sky-lbl-in')?.value || '').trim();
+      await fetch(itkMeta.label_endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ layer: layerNum(l), unit_id: i, label: val, status: 'verified', source: 'human' }),
+      });
+      if (val) L.labels[i] = val;
+      else delete L.labels[i];
+      const aLab = L.points.geometry.attributes.aLabel;
+      aLab.array[i] = val ? 1 : 0;
+      aLab.needsUpdate = true;
+      rebuildLabelIndex();
+      updateSelCalloutText();
+      renderCard();
+    };
+  }
 }
 
 function threadTable(l, i) {
   const c = chain(l, i);
   if (c.length < 2) return '';
-  const tk = trace().tokens[S.tok];
+  const tk = curTok();
   return `<h2 class="sec-label"><span>Static cosine tract</span></h2><table class="thread num">
     <tr><th>Coord</th><th title="Decoder cosine with the previous layer's match">Cos</th><th title="Of tokens where either fires, the share where both do (8k held-out tokens)">Co-fire</th><th>Now</th></tr>` +
     c.map(s => `<tr data-l="${s.l}" data-i="${s.i}" class="${s.l === l ? 'self' : ''}">
@@ -864,10 +912,11 @@ function select(sel) {
     starPos(sel.l, sel.i, marker.position);
     marker.material.color = layerColor(sel.l).lerp(new THREE.Color(1, 1, 1), 0.35);
   }
-  if (S.threads === 'jacobian') rebuildJacTracts(trace().tokens[S.tok]);
+  const tk = curTok();
+  if (tk && S.threads === 'jacobian') rebuildJacTracts(tk);
   updateSelCalloutText();
   renderTranscript();
-  renderNow(trace().tokens[S.tok]);
+  renderNow(tk);
   renderCard();
 }
 
@@ -942,15 +991,15 @@ function setFly(f) {
   if (f) S.anim = null;
 }
 addEventListener('keydown', e => {
-  if (e.target.tagName === 'SELECT' || e.target.id === 'cmd-input') return;
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (e.key === '/' || ((e.metaKey || e.ctrlKey) && e.key === 'k')) { e.preventDefault(); openCmd(); return; }
-  if (e.code === 'Space') { e.preventDefault(); setPlaying(!S.playing); }
-  else if (e.code === 'ArrowRight') { setPlaying(false); setToken(S.tok + 1); }
-  else if (e.code === 'ArrowLeft') { setPlaying(false); setToken(S.tok - 1); }
-  else if (e.code === 'KeyF') setFly(!S.fly);
+  if (e.code === 'Space' && hasTraces) { e.preventDefault(); setPlaying(!S.playing); }
+  else if (e.code === 'ArrowRight' && hasTraces) { setPlaying(false); setToken(S.tok + 1); }
+  else if (e.code === 'ArrowLeft' && hasTraces) { setPlaying(false); setToken(S.tok - 1); }
+  else if (e.code === 'KeyF' && hasTraces) setFly(!S.fly);
   else if (e.code === 'KeyH') resetCamera();
   else if (e.code === 'KeyL') setLabelledOnly(!S.labelledOnly);
-  else if (e.code === 'KeyC') { if (S.sel) setShadeMode(S.shadeMode === 'causal' ? 'act' : 'causal'); }
+  else if (e.code === 'KeyC' && hasTraces) { if (S.sel) setShadeMode(S.shadeMode === 'causal' ? 'act' : 'causal'); }
   else if (e.code === 'KeyT') setThreadMode({ off: 'active', active: 'jacobian', jacobian: 'all', all: 'off' }[S.threads]);
   else if (e.code === 'Escape') {
     if (S.sel) select(null);
@@ -959,7 +1008,11 @@ addEventListener('keydown', e => {
 });
 
 // ---------- command bar ----------
-const labelIndex = layers.flatMap(L => Object.entries(L.labels).map(([i, lab]) => ({ l: L.l, i: +i, lab, low: lab.toLowerCase() })));
+let labelIndex = [];
+function rebuildLabelIndex() {
+  labelIndex = layers.flatMap(L => Object.entries(L.labels).map(([i, lab]) => ({ l: L.l, i: +i, lab, low: lab.toLowerCase() })));
+}
+rebuildLabelIndex();
 const cmd = { results: [], active: 0 };
 
 function search(q) {
@@ -1082,7 +1135,7 @@ function pick() {
   const tip = $('tip');
   if (best && !(S.sel && S.sel.l === best.l && S.sel.i === best.i)) {
     const L = layers[best.l];
-    const tk = trace().tokens[S.tok];
+    const tk = curTok();
     const now = actOf(tk, best.l, best.i);
     const jLog = jLogitsOf(tk, best.l, best.i);
     const jIdx = S.lensTok ?? 0;
@@ -1119,15 +1172,45 @@ const tmp = new THREE.Vector3(), look = new THREE.Vector3();
 const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC1 = new THREE.Vector3(), pC2 = new THREE.Vector3(), q0 = new THREE.Vector3(), q1 = new THREE.Vector3();
 let flyU = 0;
 const clock = new THREE.Clock();
-setToken(0, false);
+if (!hasTraces) {
+  $('dock').style.display = 'none';
+  $('panel').style.display = 'none';
+  $('mode-fly').style.display = 'none';
+  $('threads-active').style.display = 'none';
+  $('threads-jacobian').style.display = 'none';
+  path.visible = false;
+  trails.forEach(tl => { tl.visible = false; });
+  nodeSprites.forEach(ns => { ns.visible = false; });
+  nodeRings.forEach(nr => { nr.visible = false; });
+  filaments.visible = false;
+  setThreadMode(links.length ? 'all' : 'off');
+} else {
+  setToken(0, false);
+}
 nodes.forEach((n, l) => n.copy(nodeTargets[l]));
 $('loading').remove();
+
+function applyHashTarget() {
+  const h = (location.hash || '').replace(/^#/, '').trim();
+  if (!h) return;
+  const m = h.match(/^l\s*(\d+)(?:\s*#\s*(\d+))?$/i);
+  if (!m) return;
+  const slot = layerIndices.indexOf(+m[1]);
+  if (slot < 0) return;
+  if (m[2] != null && +m[2] < layers[slot].M) {
+    choose({ l: slot, i: +m[2] });
+  } else {
+    choose({ l: slot, layer: true });
+  }
+}
+applyHashTarget();
+addEventListener('hashchange', applyHashTarget);
 
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05), time = clock.elapsedTime;
 
   // playback
-  if (S.playing) {
+  if (hasTraces && S.playing) {
     S.clock += dt * S.speed;
     const tr = trace();
     if (S.tok >= tr.tokens.length - 1) {
